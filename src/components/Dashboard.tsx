@@ -9,9 +9,9 @@ import { Separator } from '@/components/ui/separator';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Slider } from '@/components/ui/slider';
-import { Youtube, Wand2, Video, FileText, Music, Image as ImageIcon, Loader2, CheckCircle2, AlertCircle, Play, Calendar, Download, Zap, Search, Upload, Plus, FileVideo, ArrowUp, ArrowDown, Trash2, Clock, GripVertical, RefreshCw, Library, X, Sparkles, Minus } from 'lucide-react';
+import { Youtube, Wand2, Video, FileText, Music, Image as ImageIcon, Loader2, CheckCircle2, AlertCircle, Play, Calendar, Download, Zap, Search, Upload, Plus, FileVideo, ArrowUp, ArrowDown, Trash2, Clock, GripVertical, RefreshCw, Library, X, Sparkles, Minus, Type, Settings } from 'lucide-react';
 import { motion, AnimatePresence, Reorder } from 'motion/react';
-import { generateVideoScript, VideoScript, enhanceSceneDescription, generateSubtitleFromDescription } from '@/src/lib/gemini';
+import { generateVideoScript, VideoScript, enhanceSceneDescription, enhanceSceneCinematic, generateSubtitleFromDescription, generateVideoTitleSuggestions } from '@/src/lib/gemini';
 import { generateAIImage } from '@/src/lib/aiImages';
 import { acquireVisualAsset } from '@/src/lib/visuals';
 import { toast } from 'sonner';
@@ -21,6 +21,8 @@ import Scheduler from './Scheduler';
 import VisualTimeline from './VisualTimeline';
 import Analytics from './Analytics';
 import SceneAIEditor from './SceneAIEditor';
+import ClipEditor from './ClipEditor';
+import { ThumbnailGallery } from './ThumbnailGallery';
 import { auth, db } from '@/src/lib/firebase';
 import { useAuthState } from 'react-firebase-hooks/auth';
 import { doc, setDoc, collection, serverTimestamp } from 'firebase/firestore';
@@ -28,10 +30,12 @@ import { cn, timeToSeconds, secondsToTime } from '@/lib/utils';
 
 export default function Dashboard() {
   const [user] = useAuthState(auth);
-  const [idea, setIdea] = useState('');
+  const [idea, setIdea] = useState('5 AI tools for students');
   const [audience, setAudience] = useState('General');
   const [language, setLanguage] = useState('Tamil');
-  const [voiceMode, setVoiceMode] = useState<'narrator' | 'friends'>('narrator');
+  const [voiceMode, setVoiceMode] = useState<'narrator' | 'friends'>('friends');
+  const [voiceType, setVoiceType] = useState('female');
+  const [speechRate, setSpeechRate] = useState(1.2);
   const [loading, setLoading] = useState(false);
   const [script, setScript] = useState<VideoScript | null>(null);
   const [scripts, setScripts] = useState<VideoScript[]>([]);
@@ -40,6 +44,8 @@ export default function Dashboard() {
   const [renderProgress, setRenderProgress] = useState(0);
   const [isAcquiringAssets, setIsAcquiringAssets] = useState(false);
   const [isGeneratingAllImages, setIsGeneratingAllImages] = useState(false);
+  const [isGeneratingSubtitles, setIsGeneratingSubtitles] = useState(false);
+  const [isEnhancingCinematic, setIsEnhancingCinematic] = useState(false);
   const [isServerGenerating, setIsServerGenerating] = useState(false);
   const [serverStatus, setServerStatus] = useState<string | null>(null);
   const [codec, setCodec] = useState('h264');
@@ -47,6 +53,7 @@ export default function Dashboard() {
   const [framerate, setFramerate] = useState('30fps');
   const [bitrate, setBitrate] = useState('8mbps');
   const [audio, setAudio] = useState('aac192');
+  const [defaultTransition, setDefaultTransition] = useState<'fade' | 'slide' | 'zoom' | 'none'>('fade');
   const [activePreset, setActivePreset] = useState('custom');
   const [generationStatus, setGenerationStatus] = useState<{
     step: 'idle' | 'script' | 'visuals' | 'rendering' | 'completed';
@@ -61,7 +68,8 @@ export default function Dashboard() {
       framerate: '30fps',
       codec: 'h264',
       bitrate: '8mbps',
-      audio: 'aac192'
+      audio: 'aac192',
+      transition: 'fade' as const
     },
     youtube_4k: {
       name: 'YouTube 4K Production',
@@ -69,7 +77,8 @@ export default function Dashboard() {
       framerate: '60fps',
       codec: 'h265',
       bitrate: '32mbps',
-      audio: 'aac192'
+      audio: 'aac192',
+      transition: 'zoom' as const
     },
     short_form: {
       name: 'Short-form Social (Reels/TikTok)',
@@ -77,7 +86,8 @@ export default function Dashboard() {
       framerate: '30fps',
       codec: 'h264',
       bitrate: '12mbps',
-      audio: 'aac128'
+      audio: 'aac128',
+      transition: 'slide' as const
     },
     lossless: {
       name: 'Lossless Style Master',
@@ -85,7 +95,8 @@ export default function Dashboard() {
       framerate: '60fps',
       codec: 'av1',
       bitrate: '32mbps',
-      audio: 'flac'
+      audio: 'flac',
+      transition: 'fade' as const
     }
   };
 
@@ -98,6 +109,7 @@ export default function Dashboard() {
       setCodec(preset.codec);
       setBitrate(preset.bitrate);
       setAudio(preset.audio);
+      setDefaultTransition(preset.transition);
       toast.success(`Settings optimized for ${preset.name}`);
     }
   };
@@ -112,6 +124,9 @@ export default function Dashboard() {
   const [editedTitle, setEditedTitle] = useState('');
   const [editedTags, setEditedTags] = useState<string[]>([]);
   const [newTag, setNewTag] = useState('');
+  
+  const [isGeneratingTitles, setIsGeneratingTitles] = useState(false);
+  const [extraTitleSuggestions, setExtraTitleSuggestions] = useState<string[]>([]);
 
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
@@ -144,7 +159,10 @@ export default function Dashboard() {
     
     toast.loading("Generating AI subtitle...", { id: `sub-${index}` });
     try {
-      const sub = await generateSubtitleFromDescription(scene.description || scene.visualPrompt || '');
+      const sub = await generateSubtitleFromDescription(
+        scene.description || scene.visualPrompt || '', 
+        scene.audioText || ''
+      );
       const newScenes = [...script.scenes];
       newScenes[index] = { ...newScenes[index], subtitle: sub };
       setScript({ ...script, scenes: newScenes });
@@ -205,6 +223,23 @@ export default function Dashboard() {
     };
     setScript({ ...script, scenes: [...script.scenes, newScene] });
     toast.success("New scene added at the end");
+  };
+
+  const duplicateScene = (index: number) => {
+    if (!script) return;
+    
+    const sceneToCopy = script.scenes[index];
+    const newScene = {
+      ...JSON.parse(JSON.stringify(sceneToCopy)),
+      id: crypto.randomUUID(),
+      title: `${sceneToCopy.title} (Copy)`
+    };
+    
+    const newScenes = [...script.scenes];
+    newScenes.splice(index + 1, 0, newScene);
+    setScript({ ...script, scenes: newScenes });
+    setSelectedSceneId(newScene.id);
+    toast.success("Scene duplicated");
   };
 
   const updateSceneTiming = (index: number, newTimestamp: string) => {
@@ -293,6 +328,45 @@ export default function Dashboard() {
     }
   };
 
+  const handleEnhanceSceneCinematic = async (index: number) => {
+    if (!script) return;
+    const scene = script.scenes[index];
+    toast.loading(`Enhancing scene ${index + 1} with cinematic details...`, { id: `cin-${index}` });
+    try {
+      const { description, visualPrompt, improvements } = await enhanceSceneCinematic(scene.description, scene.visualPrompt, scene.audioText);
+      const newScenes = [...script.scenes];
+      newScenes[index] = { 
+        ...newScenes[index], 
+        description, 
+        visualPrompt, 
+        cinematicNotes: improvements,
+        visualAssetSuggestion: {
+          ...newScenes[index].visualAssetSuggestion,
+          query: visualPrompt
+        }
+      };
+      setScript({ ...script, scenes: newScenes });
+      toast.success("Cinematic metadata updated!", { id: `cin-${index}` });
+    } catch (e) {
+      toast.error("Failed to enhance cinematic details", { id: `cin-${index}` });
+    }
+  };
+
+  const handleGenerateAdditionalTitles = async () => {
+    if (!script) return;
+    setIsGeneratingTitles(true);
+    toast.loading("Generating more title variations...", { id: 'titles' });
+    try {
+      const suggestions = await generateVideoTitleSuggestions(script.script, script.seo?.keywords || []);
+      setExtraTitleSuggestions(prev => [...prev, ...suggestions]);
+      toast.success("5 more titles generated!", { id: 'titles' });
+    } catch (e) {
+      toast.error("Failed to generate titles", { id: 'titles' });
+    } finally {
+      setIsGeneratingTitles(false);
+    }
+  };
+
   const handleGenerateAllImages = async () => {
     if (!script) return;
     
@@ -326,13 +400,73 @@ export default function Dashboard() {
     }
   };
 
+  const handleEnhanceCinematicAll = async () => {
+    if (!script) return;
+    
+    setIsEnhancingCinematic(true);
+    toast.loading("Analyzing scenes for cinematic enhancement...", { id: 'enhance-cin' });
+    
+    try {
+      const enhancedScenes = [...script.scenes];
+      for (let i = 0; i < enhancedScenes.length; i++) {
+        const scene = enhancedScenes[i];
+        toast.loading(`Enhancing scene ${i + 1}/${enhancedScenes.length} with cinematic details...`, { id: 'enhance-cin' });
+        
+        const { description, visualPrompt, improvements } = await enhanceSceneCinematic(scene.description, scene.visualPrompt, scene.audioText);
+        enhancedScenes[i] = { 
+          ...enhancedScenes[i], 
+          description, 
+          visualPrompt,
+          cinematicNotes: improvements,
+          visualAssetSuggestion: {
+            ...enhancedScenes[i].visualAssetSuggestion,
+            query: visualPrompt // Also update the query used for asset acquisition
+          }
+        };
+      }
+      setScript({ ...script, scenes: enhancedScenes });
+      toast.success("Script enhanced with cinematic metadata!", { id: 'enhance-cin' });
+    } catch (error) {
+      console.error("Cinematic enhancement failed:", error);
+      toast.error("Failed to enhance cinematic details.", { id: 'enhance-cin' });
+    } finally {
+      setIsEnhancingCinematic(false);
+    }
+  };
+
+  const handleGenerateAllSubtitles = async () => {
+    if (!script) return;
+    setIsGeneratingSubtitles(true);
+    toast.loading("Generating AI subtitles for all scenes...", { id: 'gen-all-subs' });
+    try {
+      const newScenes = [...script.scenes];
+      for (let i = 0; i < newScenes.length; i++) {
+        const scene = newScenes[i];
+        if (!scene.subtitle) {
+          const sub = await generateSubtitleFromDescription(
+            scene.description || scene.visualPrompt || '', 
+            scene.audioText || ''
+          );
+          newScenes[i] = { ...newScenes[i], subtitle: sub };
+        }
+      }
+      setScript({ ...script, scenes: newScenes });
+      toast.success("All subtitles generated!", { id: 'gen-all-subs' });
+    } catch (e) {
+      console.error("Subtitle generation failed:", e);
+      toast.error("Failed to generate some subtitles.", { id: 'gen-all-subs' });
+    } finally {
+      setIsGeneratingSubtitles(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!idea) return toast.error("Please enter a video idea");
     
     setLoading(true);
     setGenerationStatus({ step: 'script', label: 'Generating Script Variations...', progress: 10 });
     try {
-      const results = await generateVideoScript(idea, language, audience);
+      const results = await generateVideoScript(idea, language, audience, voiceMode);
       setScripts(results);
       setScript(results[0]);
       setEditedScript(results[0].script);
@@ -341,6 +475,49 @@ export default function Dashboard() {
       setActiveTab('script');
       toast.success("Scripts generated successfully!");
       setGenerationStatus({ step: 'script', label: 'Script Optimized', progress: 30 });
+
+      // Auto-enhance cinematic details for the first variation
+      setGenerationStatus({ step: 'visuals', label: 'Enhancing Cinematic Prompts...', progress: 35 });
+      try {
+        const enhancedScenes = [...results[0].scenes];
+        for (let i = 0; i < enhancedScenes.length; i++) {
+          const scene = enhancedScenes[i];
+          const { description, visualPrompt, improvements } = await enhanceSceneCinematic(scene.description, scene.visualPrompt, scene.audioText);
+          enhancedScenes[i] = { 
+            ...enhancedScenes[i], 
+            description, 
+            visualPrompt,
+            cinematicNotes: improvements,
+            visualAssetSuggestion: {
+              ...enhancedScenes[i].visualAssetSuggestion,
+              query: visualPrompt // Use the enhanced prompt for asset acquisition
+            }
+          };
+        }
+        results[0].scenes = enhancedScenes;
+        setScript({ ...results[0] });
+
+        // Auto-generate subtitles
+        setGenerationStatus({ step: 'visuals', label: 'Generating AI Subtitles...', progress: 40 });
+        try {
+          const scenesWithSubs = [...results[0].scenes];
+          for (let i = 0; i < scenesWithSubs.length; i++) {
+            const scene = scenesWithSubs[i];
+            const sub = await generateSubtitleFromDescription(
+              scene.description || scene.visualPrompt || '', 
+              scene.audioText || ''
+            );
+            scenesWithSubs[i] = { ...scenesWithSubs[i], subtitle: sub };
+          }
+          results[0].scenes = scenesWithSubs;
+          setScript({ ...results[0] });
+        } catch (e) {
+          console.error("Auto-subtitle generation failed:", e);
+        }
+
+      } catch (e) {
+        console.error("Auto-enhancement failed, continuing with defaults:", e);
+      }
       
       startAssetAcquisition(results[0]);
     } catch (error) {
@@ -569,6 +746,36 @@ export default function Dashboard() {
                   </SelectContent>
                 </Select>
               </div>
+              <div className="space-y-2">
+                <div className="flex justify-between items-center">
+                   <label className="status-label">Voice Tone</label>
+                   <span className="text-[8px] font-bold text-primary px-1 border border-primary/20 uppercase">Web Speech API</span>
+                </div>
+                <Select value={voiceType} onValueChange={setVoiceType}>
+                  <SelectTrigger className="rounded-none border-muted bg-muted/50">
+                    <SelectValue placeholder="Select voice" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="female">Tamil Standard (Female)</SelectItem>
+                    <SelectItem value="male">Tamil Classic (Male)</SelectItem>
+                    <SelectItem value="child">Child (High Pitch)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-4 pt-2">
+                <div className="flex justify-between items-center">
+                  <label className="status-label">Speech Rate</label>
+                  <span className="text-[10px] font-mono font-bold text-primary">{speechRate.toFixed(1)}x</span>
+                </div>
+                <Slider 
+                  value={[speechRate]} 
+                  onValueChange={(vals) => setSpeechRate(vals[0])} 
+                  min={0.5} 
+                  max={2.0} 
+                  step={0.1}
+                  className="py-2"
+                />
+              </div>
               <Button 
                 className="w-full gap-2 cta-button bg-foreground text-background h-12" 
                 onClick={handleGenerate}
@@ -669,34 +876,267 @@ export default function Dashboard() {
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <div className="space-y-1">
-                      <Label className="text-[8px] uppercase font-bold text-muted-foreground flex items-center gap-1">
-                        <FileText className="h-2 w-2" /> Scene Title
-                      </Label>
-                      <Input 
-                        value={script.scenes.find(s => s.id === selectedSceneId)?.title || ''}
-                        onChange={(e) => {
-                          const newScenes = [...script.scenes];
-                          const idx = newScenes.findIndex(s => s.id === selectedSceneId);
-                          if (idx !== -1) {
-                            newScenes[idx] = { ...newScenes[idx], title: e.target.value };
-                            setScript({ ...script, scenes: newScenes });
-                          }
-                        }}
-                        placeholder="Enter scene title..."
-                        className="h-8 rounded-none border-primary/30 bg-background text-[10px] uppercase font-bold focus-visible:ring-primary"
-                      />
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <Label className="text-[8px] uppercase font-bold text-muted-foreground flex items-center gap-1">
+                          <Clock className="h-2 w-2 text-primary" /> Timestamp
+                        </Label>
+                        <div className="flex gap-1">
+                          <Input 
+                            value={script.scenes.find(s => s.id === selectedSceneId)?.timestamp || ''}
+                            onChange={(e) => {
+                              const newScenes = [...script.scenes];
+                              const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                              if (idx !== -1) {
+                                newScenes[idx] = { ...newScenes[idx], timestamp: e.target.value };
+                                setScript({ ...script, scenes: newScenes });
+                              }
+                            }}
+                            placeholder="00:00"
+                            className="h-8 rounded-none border-primary/30 bg-background text-[10px] font-mono focus-visible:ring-primary"
+                          />
+                          <div className="flex flex-col gap-0.5">
+                            <Button 
+                              variant="outline" 
+                              className="h-4 px-1 rounded-none border-primary/20 hover:bg-primary/10"
+                              onClick={() => {
+                                const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                                if (idx !== -1) {
+                                  const secs = timeToSeconds(script.scenes[idx].timestamp);
+                                  const prevSecs = idx > 0 ? timeToSeconds(script.scenes[idx-1].timestamp) : -1;
+                                  if (secs > prevSecs + 1) updateSceneTiming(idx, secondsToTime(secs - 1));
+                                }
+                              }}
+                            >
+                              <Minus className="h-2 w-2" />
+                            </Button>
+                            <Button 
+                              variant="outline" 
+                              className="h-4 px-1 rounded-none border-primary/20 hover:bg-primary/10"
+                              onClick={() => {
+                                const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                                if (idx !== -1) {
+                                  const secs = timeToSeconds(script.scenes[idx].timestamp);
+                                  const nextSecs = idx < script.scenes.length - 1 ? timeToSeconds(script.scenes[idx+1].timestamp) : 3600;
+                                  if (secs < nextSecs - 1) updateSceneTiming(idx, secondsToTime(secs + 1));
+                                }
+                              }}
+                            >
+                              <Plus className="h-2 w-2" />
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-[8px] uppercase font-bold text-muted-foreground flex items-center gap-1">
+                          <FileText className="h-2 w-2" /> Scene Title
+                        </Label>
+                        <Input 
+                          value={script.scenes.find(s => s.id === selectedSceneId)?.title || ''}
+                          onChange={(e) => {
+                            const newScenes = [...script.scenes];
+                            const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              newScenes[idx] = { ...newScenes[idx], title: e.target.value };
+                              setScript({ ...script, scenes: newScenes });
+                            }
+                          }}
+                          placeholder="Enter scene title..."
+                          className="h-8 rounded-none border-primary/30 bg-background text-[10px] uppercase font-bold focus-visible:ring-primary"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between items-center">
+                          <Label className="text-[8px] uppercase font-bold text-muted-foreground">Description</Label>
+                          <div className="flex gap-1">
+                            <Button 
+                              variant="ghost" 
+                              size="sm" 
+                              className="h-3 p-0 px-1 text-[6px] uppercase font-bold text-primary gap-1 hover:bg-primary/10"
+                              onClick={() => {
+                                const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                                if (idx !== -1) handleEnhanceDescription(idx);
+                              }}
+                            >
+                              <Sparkles className="h-2 w-2" />
+                              Simple Enhance
+                            </Button>
+                            <Button 
+                              variant="ghost" 
+                              size="sm" 
+                              className="h-3 p-0 px-1 text-[6px] uppercase font-bold text-primary gap-1 hover:bg-primary/10"
+                              onClick={() => {
+                                const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                                if (idx !== -1) handleEnhanceSceneCinematic(idx);
+                              }}
+                            >
+                              <Video className="h-2 w-2" />
+                              Cinematic
+                            </Button>
+                          </div>
+                        </div>
+                        <textarea 
+                          value={script.scenes.find(s => s.id === selectedSceneId)?.description || ''}
+                          onChange={(e) => {
+                            const newScenes = [...script.scenes];
+                            const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              newScenes[idx] = { ...newScenes[idx], description: e.target.value };
+                              setScript({ ...script, scenes: newScenes });
+                            }
+                          }}
+                          className="w-full bg-background border border-primary/30 text-[10px] p-2 min-h-[60px] focus:outline-none focus:ring-1 focus:ring-primary rounded-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-[8px] uppercase font-bold text-muted-foreground">Audio Text (Narration)</Label>
+                        <textarea 
+                          value={script.scenes.find(s => s.id === selectedSceneId)?.audioText || ''}
+                          onChange={(e) => {
+                            const newScenes = [...script.scenes];
+                            const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              newScenes[idx] = { ...newScenes[idx], audioText: e.target.value };
+                              setScript({ ...script, scenes: newScenes });
+                            }
+                          }}
+                          className="w-full bg-background border border-primary/30 text-[10px] p-2 min-h-[60px] focus:outline-none focus:ring-1 focus:ring-primary rounded-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-[8px] uppercase font-bold text-muted-foreground">Visual Generation Prompt</Label>
+                        <textarea 
+                          value={script.scenes.find(s => s.id === selectedSceneId)?.visualPrompt || ''}
+                          onChange={(e) => {
+                            const newScenes = [...script.scenes];
+                            const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              newScenes[idx] = { ...newScenes[idx], visualPrompt: e.target.value };
+                              setScript({ ...script, scenes: newScenes });
+                            }
+                          }}
+                          className="w-full bg-background border border-primary/30 text-[10px] p-2 min-h-[60px] focus:outline-none focus:ring-1 focus:ring-primary rounded-none"
+                        />
+                        {script.scenes.find(s => s.id === selectedSceneId)?.cinematicNotes && (
+                          <div className="bg-primary/5 border-l border-primary p-2 mt-1">
+                            <span className="text-[7px] uppercase font-bold text-primary block mb-0.5">Cinematic Notes</span>
+                            <p className="text-[8px] text-muted-foreground leading-tight italic">
+                              {script.scenes.find(s => s.id === selectedSceneId)?.cinematicNotes}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-[8px] uppercase font-bold text-muted-foreground">Visual Asset Query (Stock)</Label>
+                        <Input 
+                          value={script.scenes.find(s => s.id === selectedSceneId)?.visualAssetSuggestion.query || ''}
+                          onChange={(e) => {
+                            const newScenes = [...script.scenes];
+                            const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              newScenes[idx] = { 
+                                ...newScenes[idx], 
+                                visualAssetSuggestion: { ...newScenes[idx].visualAssetSuggestion, query: e.target.value } 
+                              };
+                              setScript({ ...script, scenes: newScenes });
+                            }
+                          }}
+                          className="h-8 rounded-none border-primary/30 bg-background text-[10px] focus-visible:ring-primary"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-[8px] uppercase font-bold text-muted-foreground">Subtitle (AI text)</Label>
+                        <textarea 
+                          value={script.scenes.find(s => s.id === selectedSceneId)?.subtitle || ''}
+                          onChange={(e) => {
+                            const newScenes = [...script.scenes];
+                            const idx = newScenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              newScenes[idx] = { ...newScenes[idx], subtitle: e.target.value };
+                              setScript({ ...script, scenes: newScenes });
+                            }
+                          }}
+                          placeholder="Subtitle will appear here..."
+                          className="w-full bg-background border border-primary/30 text-[10px] p-2 min-h-[40px] focus:outline-none focus:ring-1 focus:ring-primary rounded-none"
+                        />
+                      </div>
+
+                      <div className="pt-2 border-t border-primary/10">
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="w-full rounded-none h-7 text-[8px] uppercase font-black tracking-widest text-primary hover:bg-primary/10 border-primary/20 gap-2"
+                          onClick={() => {
+                            const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) {
+                              const newScenes = [...script.scenes];
+                              newScenes[idx] = { 
+                                ...newScenes[idx], 
+                                textOverlay: { 
+                                  text: 'AI-powered automation', 
+                                  position: 'bottom', 
+                                  style: 'badge' 
+                                } 
+                              };
+                              setScript({ ...script, scenes: newScenes });
+                              toast.success("Applied 'AI-powered automation' overlay!");
+                            }
+                          }}
+                        >
+                          <Type className="h-3 w-3" />
+                          Apply "AI Automation" Overlay
+                        </Button>
+                      </div>
                     </div>
-                    <Button 
-                      className="w-full gap-2 rounded-none bg-primary text-primary-foreground h-10 uppercase text-[10px] font-black tracking-widest shadow-[4px_4px_0px_0px_rgba(var(--primary),0.3)] hover:translate-y-[-2px] hover:translate-x-[-2px] transition-all"
-                      onClick={() => {
-                        const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
-                        if (idx !== -1) handleGenerateSubtitleForScene(idx);
-                      }}
-                    >
-                      <Sparkles className="h-4 w-4" />
-                      Generate AI Subtitle
-                    </Button>
+                    <div className="flex flex-col gap-2">
+                       <Button 
+                        className="w-full gap-2 rounded-none bg-primary text-primary-foreground h-10 uppercase text-[10px] font-black tracking-widest shadow-[4px_4px_0px_0px_rgba(var(--primary),0.3)] hover:translate-y-[-2px] hover:translate-x-[-2px] transition-all"
+                        onClick={() => {
+                          const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                          if (idx !== -1) handleEnhanceSceneCinematic(idx);
+                        }}
+                      >
+                        <Video className="h-4 w-4" />
+                        Cinematic Enhancement
+                      </Button>
+                      <div className="flex gap-2">
+                        <Button 
+                          className="flex-1 gap-2 rounded-none bg-background text-primary border border-primary/30 h-10 uppercase text-[10px] font-black tracking-widest hover:bg-primary/5 transition-all"
+                          onClick={() => {
+                            const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) handleGenerateSubtitleForScene(idx);
+                          }}
+                        >
+                          <Sparkles className="h-4 w-4" />
+                          AI Subtitle
+                        </Button>
+                        <Button 
+                          variant="outline"
+                          className="aspect-square h-10 rounded-none border-primary/30 hover:bg-primary/10 transition-all"
+                          onClick={() => {
+                            const idx = script.scenes.findIndex(s => s.id === selectedSceneId);
+                            if (idx !== -1) duplicateScene(idx);
+                          }}
+                          title="Duplicate Scene"
+                        >
+                          <RefreshCw className="h-4 w-4 text-primary" />
+                        </Button>
+                        <Button 
+                          variant="outline"
+                          className="aspect-square h-10 rounded-none border-primary/30 hover:bg-primary/10 transition-all"
+                          onClick={addScene}
+                          title="Add New Scene"
+                        >
+                          <Plus className="h-4 w-4 text-primary" />
+                        </Button>
+                      </div>
+                    </div>
                     <div className="p-2 bg-background border border-primary/20">
                        <p className="text-[8px] text-muted-foreground uppercase font-medium leading-tight">
                          Generates a punchy subtitle based on this scene's specific action description.
@@ -752,9 +1192,44 @@ export default function Dashboard() {
                       </div>
                       <div className="space-y-1">
                         <h4 className="text-[10px] font-black uppercase tracking-[0.2em] opacity-60">System Pipeline: {generationStatus.step.toUpperCase()}</h4>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-black uppercase text-primary">{generationStatus.label}</span>
-                          <span className="text-[10px] font-mono opacity-60">{generationStatus.progress}%</span>
+                        <div className="flex items-center gap-4">
+                          <div className="flex items-center gap-1.5 min-w-[200px]">
+                            <span className="text-sm font-black uppercase text-primary">{generationStatus.label}</span>
+                            <span className="text-[10px] font-mono opacity-60">{generationStatus.progress}%</span>
+                          </div>
+                          
+                          {/* Step Process Indicator */}
+                          <div className="hidden lg:flex items-center gap-4 border-l border-white/10 pl-4 py-1">
+                            {[
+                              { id: 'script', label: 'Script', icon: FileText },
+                              { id: 'visuals', label: 'Visuals', icon: ImageIcon },
+                              { id: 'rendering', label: 'Render', icon: Video }
+                            ].map((s, i) => {
+                              const steps = ['script', 'visuals', 'rendering', 'completed'];
+                              const currentIdx = steps.indexOf(generationStatus.step);
+                              const stepIdx = steps.indexOf(s.id);
+                              const isCompleted = currentIdx > stepIdx || generationStatus.step === 'completed';
+                              const isActive = generationStatus.step === s.id;
+
+                              return (
+                                <div key={s.id} className="flex items-center gap-2">
+                                  <div className={cn(
+                                    "p-1 border transition-colors",
+                                    isCompleted ? "bg-primary/20 border-primary text-primary" : 
+                                    isActive ? "bg-primary border-primary text-background animate-pulse" : 
+                                    "border-white/10 text-white/40"
+                                  )}>
+                                    <s.icon className="h-3 w-3" />
+                                  </div>
+                                  <span className={cn(
+                                    "text-[8px] font-black uppercase tracking-widest",
+                                    isCompleted || isActive ? "text-white" : "text-white/30"
+                                  )}>{s.label}</span>
+                                  {i < 2 && <div className="w-4 h-[1px] bg-white/10 ml-1" />}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -775,9 +1250,12 @@ export default function Dashboard() {
               <TabsList className="bg-muted p-1 rounded-none h-12">
                 <TabsTrigger value="idea" className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">System</TabsTrigger>
                 <TabsTrigger value="script" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Script</TabsTrigger>
-                <TabsTrigger value="innovation" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Innovation & SEO</TabsTrigger>
+                <TabsTrigger value="editor" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Edit</TabsTrigger>
                 <TabsTrigger value="visuals" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Visuals</TabsTrigger>
-                <TabsTrigger value="render" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Render</TabsTrigger>
+                <TabsTrigger value="preview" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Preview</TabsTrigger>
+                <TabsTrigger value="thumbnails" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Thumbnails</TabsTrigger>
+                <TabsTrigger value="innovation" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Innovation & SEO</TabsTrigger>
+                <TabsTrigger value="render" disabled={!script} className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Export</TabsTrigger>
                 <TabsTrigger value="analytics" className="rounded-none h-10 px-6 uppercase text-[10px] font-bold tracking-widest data-[state=active]:bg-background data-[state=active]:shadow-sm">Analytics</TabsTrigger>
               </TabsList>
               
@@ -960,9 +1438,21 @@ export default function Dashboard() {
                   >
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="status-card h-full">
-                        <div className="flex items-center gap-2 mb-4">
-                          <Zap className="h-4 w-4 text-primary" />
-                          <h3 className="font-black uppercase text-sm tracking-widest">Innovative Titles</h3>
+                        <div className="flex items-center justify-between mb-4">
+                          <div className="flex items-center gap-2">
+                             <Zap className="h-4 w-4 text-primary" />
+                             <h3 className="font-black uppercase text-sm tracking-widest">Innovative Titles</h3>
+                          </div>
+                          <Button 
+                            variant="ghost" 
+                            size="sm" 
+                            className="h-8 rounded-none border border-primary/20 text-[10px] font-black uppercase tracking-widest hover:bg-primary/10 gap-2"
+                            onClick={handleGenerateAdditionalTitles}
+                            disabled={isGeneratingTitles}
+                          >
+                            {isGeneratingTitles ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                            AI Suggest
+                          </Button>
                         </div>
                         <div className="space-y-3">
                           {script.seo.suggestedTitles.map((title, i) => (
@@ -979,6 +1469,26 @@ export default function Dashboard() {
                               <Badge variant="outline" className="text-[8px] opacity-0 group-hover:opacity-100 transition-opacity">Apply</Badge>
                             </div>
                           ))}
+
+                          {extraTitleSuggestions.length > 0 && (
+                            <div className="mt-4 pt-4 border-t border-muted-foreground/10 space-y-3">
+                              <h4 className="text-[8px] font-black uppercase tracking-widest text-primary/60">New Variations</h4>
+                              {extraTitleSuggestions.map((title, i) => (
+                                <div 
+                                  key={`extra-${i}`} 
+                                  className="group p-3 bg-primary/5 border border-primary/10 hover:border-primary/50 transition-all cursor-pointer flex items-center justify-between"
+                                  onClick={() => {
+                                    setEditedTitle(title);
+                                    setScript({...script, title});
+                                    toast.success("Title applied!");
+                                  }}
+                                >
+                                  <span className="text-xs font-bold uppercase tracking-tight group-hover:text-primary">{title}</span>
+                                  <Badge variant="outline" className="text-[8px] opacity-0 group-hover:opacity-100 transition-opacity">Apply</Badge>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1020,9 +1530,21 @@ export default function Dashboard() {
                     </div>
 
                     <div className="status-card bg-foreground text-background">
-                       <div className="flex items-center gap-2 mb-4">
-                          <Sparkles className="h-4 w-4 text-primary" />
-                          <h3 className="font-black uppercase text-sm tracking-widest">Innovation Report</h3>
+                       <div className="flex items-center justify-between mb-4">
+                         <div className="flex items-center gap-2">
+                            <Sparkles className="h-4 w-4 text-primary" />
+                            <h3 className="font-black uppercase text-sm tracking-widest">Innovation Report</h3>
+                         </div>
+                         <Button 
+                           variant="outline" 
+                           size="sm" 
+                           className="h-7 rounded-none bg-transparent border-primary/50 text-primary hover:bg-primary/10 uppercase text-[8px] font-black tracking-widest gap-2"
+                           onClick={handleEnhanceCinematicAll}
+                           disabled={isEnhancingCinematic}
+                         >
+                           {isEnhancingCinematic ? <Loader2 className="h-2 w-2 animate-spin" /> : <Video className="h-2 w-2" />}
+                           Director's Masterclass
+                         </Button>
                        </div>
                        <p className="text-xs leading-relaxed font-medium opacity-90">
                          Our AI engine has structured this content for **maximum retention**. 
@@ -1030,6 +1552,55 @@ export default function Dashboard() {
                          to keep the audience engaged. We've optimized the hooks to trigger YouTube's 
                          recommendation algorithm within the first 15 seconds.
                        </p>
+                    </div>
+
+                    <div className="status-card border-dashed border-2 border-primary/20 bg-primary/5">
+                      <div className="flex items-center gap-3">
+                        <div className="bg-primary text-primary-foreground p-2">
+                          <Video className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <h4 className="font-black uppercase text-xs tracking-widest text-primary">Cinematic Analysis Required?</h4>
+                          <p className="text-[10px] font-medium opacity-70 leading-tight mt-1">
+                            Run the Director's Masterclass to analyze every scene's audio context and generate masterpiece-level visual prompts.
+                          </p>
+                        </div>
+                        <Button 
+                           className="ml-auto rounded-none bg-primary h-8 uppercase text-[10px] font-black tracking-widest"
+                           onClick={handleEnhanceCinematicAll}
+                           disabled={isEnhancingCinematic}
+                         >
+                           Analyze Script
+                         </Button>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </TabsContent>
+
+              <TabsContent key="editor" value="editor">
+                {script && (
+                  <motion.div
+                    initial={{ opacity: 0, x: -20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    className="space-y-6"
+                  >
+                    <div className="status-card border-l-8">
+                       <div className="flex items-center justify-between mb-6">
+                         <div>
+                            <h2 className="text-xl font-black uppercase">Clip Editor</h2>
+                            <p className="status-label">Refine timings, overlays and branding</p>
+                         </div>
+                         <div className="bg-primary/5 p-2 px-4 font-mono text-[10px] uppercase font-bold text-primary">
+                            Selected Scene: #{script.scenes.findIndex(s => s.id === selectedSceneId) + 1}
+                         </div>
+                       </div>
+                       
+                       <ClipEditor 
+                         script={script} 
+                         onUpdateScript={setScript} 
+                         selectedSceneIndex={Math.max(0, script.scenes.findIndex(s => s.id === selectedSceneId))} 
+                       />
                     </div>
                   </motion.div>
                 )}
@@ -1049,11 +1620,31 @@ export default function Dashboard() {
                           variant="outline" 
                           size="sm" 
                           className="rounded-none gap-2 uppercase text-[10px] font-bold tracking-widest border-primary/40 text-primary hover:bg-primary/5 h-8"
+                          onClick={handleEnhanceCinematicAll}
+                          disabled={isEnhancingCinematic}
+                        >
+                          {isEnhancingCinematic ? <Loader2 className="h-3 w-3 animate-spin" /> : <Video className="h-3 w-3" />}
+                          Cinematic Enhance
+                        </Button>
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="rounded-none gap-2 uppercase text-[10px] font-bold tracking-widest border-primary/40 text-primary hover:bg-primary/5 h-8"
                           onClick={handleGenerateAllImages}
                           disabled={isGeneratingAllImages}
                         >
                           {isGeneratingAllImages ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
                           AI Visuals (All)
+                        </Button>
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="rounded-none gap-2 uppercase text-[10px] font-bold tracking-widest border-primary/40 text-primary hover:bg-primary/5 h-8"
+                          onClick={handleGenerateAllSubtitles}
+                          disabled={isGeneratingSubtitles}
+                        >
+                          {isGeneratingSubtitles ? <Loader2 className="h-3 w-3 animate-spin" /> : <Type className="h-3 w-3" />}
+                          AI Subtitles (All)
                         </Button>
                         <Button 
                           variant="outline" 
@@ -1251,15 +1842,26 @@ export default function Dashboard() {
                                 <div className="space-y-1 bg-background/50 p-1 border border-transparent hover:border-muted/50 rounded-sm transition-colors">
                                   <div className="flex justify-between items-center px-1">
                                     <Label className="text-[8px] uppercase font-bold text-muted-foreground flex items-center gap-1">Scene Description</Label>
-                                    <Button 
-                                      variant="ghost" 
-                                      size="sm" 
-                                      className="h-4 p-0 px-1 text-[7px] uppercase font-black tracking-widest text-primary gap-1 hover:bg-primary/10"
-                                      onClick={() => handleEnhanceDescription(i)}
-                                    >
-                                      <Sparkles className="h-2 w-2" />
-                                      Enhance
-                                    </Button>
+                                    <div className="flex gap-1">
+                                      <Button 
+                                        variant="ghost" 
+                                        size="sm" 
+                                        className="h-4 p-0 px-1 text-[7px] uppercase font-black tracking-widest text-primary gap-1 hover:bg-primary/10"
+                                        onClick={() => handleEnhanceDescription(i)}
+                                      >
+                                        <Sparkles className="h-2 w-2" />
+                                        Simple Enhance
+                                      </Button>
+                                      <Button 
+                                        variant="ghost" 
+                                        size="sm" 
+                                        className="h-4 p-0 px-1 text-[7px] uppercase font-black tracking-widest text-primary gap-1 hover:bg-primary/10"
+                                        onClick={() => handleEnhanceSceneCinematic(i)}
+                                      >
+                                        <Video className="h-2 w-2" />
+                                        Cinematic Enhance
+                                      </Button>
+                                    </div>
                                   </div>
                                   <div className="flex justify-between items-center group/desc relative">
                                     <textarea 
@@ -1360,11 +1962,124 @@ export default function Dashboard() {
                                     placeholder="Enter or generate subtitle for this scene..."
                                     className="w-full bg-transparent border border-muted/20 focus:border-primary/50 hover:border-primary/30 font-mono text-[10px] p-2 min-h-[40px] focus:outline-none focus:ring-1 focus:ring-primary/20 resize-none text-foreground transition-all rounded-sm"
                                   />
+                                  <div className="space-y-1 bg-background/50 p-1 border border-transparent hover:border-muted/50 rounded-sm transition-colors group/field">
+                                    <div className="flex justify-between items-center px-1">
+                                      <Label className="text-[8px] uppercase font-bold text-muted-foreground flex items-center gap-1">
+                                        <Zap className="h-2 w-2" /> Transition
+                                      </Label>
+                                    </div>
+                                    <Select 
+                                      value={scene.transition || 'fade'} 
+                                      onValueChange={(val: any) => {
+                                        if (!script) return;
+                                        const newScenes = [...script.scenes];
+                                        newScenes[i] = { ...newScenes[i], transition: val };
+                                        setScript({ ...script, scenes: newScenes });
+                                      }}
+                                    >
+                                      <SelectTrigger className="h-7 rounded-none border-muted/20 bg-transparent text-[10px] font-mono">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="fade">Fade</SelectItem>
+                                        <SelectItem value="slide">Slide</SelectItem>
+                                        <SelectItem value="zoom">Zoom</SelectItem>
+                                        <SelectItem value="none">None</SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+
+                                  <div className="space-y-1 bg-background/50 p-1 border border-transparent hover:border-muted/50 rounded-sm transition-colors group/field mt-1">
+                                    <div className="flex justify-between items-center px-1">
+                                      <Label className="text-[8px] uppercase font-bold text-muted-foreground flex items-center gap-1">
+                                        <Type className="h-2 w-2" /> Text Overlay
+                                      </Label>
+                                    </div>
+                                    <Input 
+                                      value={scene.textOverlay?.text || ''}
+                                      onChange={(e) => {
+                                        if (!script) return;
+                                        const newScenes = [...script.scenes];
+                                        newScenes[i] = { 
+                                          ...newScenes[i], 
+                                          textOverlay: { 
+                                            text: e.target.value,
+                                            position: newScenes[i].textOverlay?.position || 'middle',
+                                            style: newScenes[i].textOverlay?.style || 'minimal'
+                                          } 
+                                        };
+                                        setScript({ ...script, scenes: newScenes });
+                                      }}
+                                      placeholder="Enter overlay text..."
+                                      className="h-6 rounded-none border-muted/20 bg-transparent text-[10px] font-mono focus-visible:ring-1 focus-visible:ring-primary/20 px-2"
+                                    />
+                                    {scene.textOverlay?.text && (
+                                      <div className="grid grid-cols-2 gap-1 mt-1">
+                                        <Select 
+                                          value={scene.textOverlay?.position || 'middle'} 
+                                          onValueChange={(val: any) => {
+                                            if (!script) return;
+                                            const newScenes = [...script.scenes];
+                                            newScenes[i] = { 
+                                              ...newScenes[i], 
+                                              textOverlay: { 
+                                                ...(newScenes[i].textOverlay || { text: '', style: 'minimal' }),
+                                                position: val 
+                                              } 
+                                            };
+                                            setScript({ ...script, scenes: newScenes });
+                                          }}
+                                        >
+                                          <SelectTrigger className="h-6 rounded-none border-muted/20 bg-transparent text-[8px] font-mono px-2">
+                                            <SelectValue placeholder="Position" />
+                                          </SelectTrigger>
+                                          <SelectContent>
+                                            <SelectItem value="top">Top</SelectItem>
+                                            <SelectItem value="middle">Middle</SelectItem>
+                                            <SelectItem value="bottom">Bottom</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                        <Select 
+                                          value={scene.textOverlay?.style || 'minimal'} 
+                                          onValueChange={(val: any) => {
+                                            if (!script) return;
+                                            const newScenes = [...script.scenes];
+                                            newScenes[i] = { 
+                                              ...newScenes[i], 
+                                              textOverlay: { 
+                                                ...(newScenes[i].textOverlay || { text: '', position: 'middle' }),
+                                                style: val 
+                                              } 
+                                            };
+                                            setScript({ ...script, scenes: newScenes });
+                                          }}
+                                        >
+                                          <SelectTrigger className="h-6 rounded-none border-muted/20 bg-transparent text-[8px] font-mono px-2">
+                                            <SelectValue placeholder="Style" />
+                                          </SelectTrigger>
+                                          <SelectContent>
+                                            <SelectItem value="minimal">Minimal</SelectItem>
+                                            <SelectItem value="shadow">Shadow</SelectItem>
+                                            <SelectItem value="outline">Outline</SelectItem>
+                                            <SelectItem value="badge">Badge</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                                 {selectedSceneId === scene.id && (
                                   <SceneAIEditor 
                                     initialPrompt={scene.visualPrompt} 
+                                    initialDescription={scene.description}
+                                    audioText={scene.audioText}
                                     sceneIndex={i}
+                                    onRefinePrompt={(newPrompt, newDesc, notes) => {
+                                      if (!script) return;
+                                      const newScenes = [...script.scenes];
+                                      newScenes[i] = { ...newScenes[i], visualPrompt: newPrompt, description: newDesc, cinematicNotes: notes };
+                                      setScript({ ...script, scenes: newScenes });
+                                    }}
                                     onImageGenerated={(url) => {
                                       if (!script) return;
                                       const newScenes = [...script.scenes];
@@ -1426,6 +2141,15 @@ export default function Dashboard() {
                     />
 
                     <Button 
+                      variant="outline" 
+                      className="w-full h-10 rounded-none border-dashed border-primary/40 text-primary hover:bg-primary/5 uppercase text-[10px] font-black tracking-widest gap-2 mt-4"
+                      onClick={addScene}
+                    >
+                      <Plus className="h-4 w-4" />
+                      Add Another Scene
+                    </Button>
+
+                    <Button 
                       className="cta-button w-full h-14 bg-foreground text-background mt-4"
                       onClick={() => {
                         const hasDuplicateTitles = script.scenes.some((scene, index) => 
@@ -1438,11 +2162,100 @@ export default function Dashboard() {
                           toast.error("Please ensure all scene titles and descriptions are unique before proceeding.");
                           return;
                         }
-                        setActiveTab('render');
+                        setActiveTab('preview');
                       }}
                     >
-                      Proceed to Render Settings
+                      Proceed to Preview & Metadata
                     </Button>
+                  </motion.div>
+                )}
+              </TabsContent>
+
+              <TabsContent key="preview" value="preview">
+                {script && (
+                  <motion.div
+                    initial={{ opacity: 0, x: 20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    className="space-y-6"
+                  >
+                    <VideoPreview 
+                      title={script.title} 
+                      scenes={script.scenes}
+                      resolution={resolution}
+                      framerate={framerate}
+                      codec={codec}
+                      bitrate={bitrate}
+                      audio={audio}
+                      language={language}
+                      voiceType={voiceType}
+                      speechRate={speechRate}
+                      onExport={() => setActiveTab('render')}
+                      editingSettings={{
+                        ...script.editingSettings,
+                        defaultTransition
+                      }}
+                    />
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div className="status-card h-full">
+                        <div className="flex items-center gap-2 mb-4">
+                          <Zap className="h-4 w-4 text-primary" />
+                          <h3 className="font-black uppercase text-sm tracking-widest">Metadata Summary</h3>
+                        </div>
+                        <div className="space-y-4">
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <span className="opacity-60 uppercase font-bold">Codec:</span>
+                            <span className="font-mono font-bold text-right">{codec.toUpperCase()}</span>
+                            <span className="opacity-60 uppercase font-bold">Resolution:</span>
+                            <span className="font-mono font-bold text-right">{resolution.toUpperCase()}</span>
+                            <span className="opacity-60 uppercase font-bold">Scenes:</span>
+                            <span className="font-mono font-bold text-right">{script.scenes.length}</span>
+                            <span className="opacity-60 uppercase font-bold">Audio:</span>
+                            <span className="font-mono font-bold text-right">{audio.toUpperCase()}</span>
+                            <span className="opacity-60 uppercase font-bold">Voice:</span>
+                            <span className="font-mono font-bold text-right text-primary capitalize">{voiceType}</span>
+                            <span className="opacity-60 uppercase font-bold">Speed:</span>
+                            <span className="font-mono font-bold text-right text-primary">{speechRate.toFixed(1)}x</span>
+                          </div>
+                          <Separator className="bg-primary/10" />
+                          <div className="space-y-1">
+                            <Label className="text-[10px] uppercase font-bold opacity-60">Primary Subtitle/Hook</Label>
+                            <p className="text-xs font-medium italic">"{script.scenes[0]?.subtitle || script.scenes[0]?.audioText}"</p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="status-card h-full border-primary/20 bg-primary/5">
+                        <div className="flex items-center gap-2 mb-4">
+                          <CheckCircle2 className="h-4 w-4 text-primary" />
+                          <h3 className="font-black uppercase text-sm tracking-widest">Ready for Export</h3>
+                        </div>
+                        <p className="text-xs leading-relaxed opacity-80 mb-6">
+                          Your video preview is synchronized with the latest script changes. 
+                          Check the metadata and playback above. If satisfied, proceed to final render processing.
+                        </p>
+                        <Button 
+                          className="w-full bg-primary text-primary-foreground font-black uppercase tracking-widest h-12 rounded-none"
+                          onClick={() => setActiveTab('render')}
+                        >
+                          Go to Final Render
+                        </Button>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </TabsContent>
+
+              <TabsContent key="thumbnails" value="thumbnails">
+                {script && (
+                  <motion.div
+                    initial={{ opacity: 0, x: 20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                  >
+                    <ThumbnailGallery 
+                      title={script.title} 
+                      script={script.scenes.map(s => s.audioText).join(' ')} 
+                    />
                   </motion.div>
                 )}
               </TabsContent>
@@ -1459,12 +2272,15 @@ export default function Dashboard() {
                     >
                       <div className="status-card border-l-8 border-primary">
                         <div className="mb-6">
-                          <CardTitle className="uppercase font-black text-2xl mb-1">Render Settings</CardTitle>
-                          <p className="status-label">Configure output parameters for high-performance delivery</p>
+                          <CardTitle className="uppercase font-black text-2xl mb-1 text-primary">Export Control Center</CardTitle>
+                          <p className="status-label">Configure and deliver your viral video masterpiece</p>
                         </div>
 
                         <div className="mb-8">
-                          <Label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground mb-3 block">Intelligent Quality Presets</Label>
+                          <div className="flex items-center gap-2 mb-4">
+                            <Sparkles className="h-4 w-4 text-primary" />
+                            <Label className="text-[10px] font-bold uppercase tracking-widest text-primary mb-0 block">Intelligent Quality Presets</Label>
+                          </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                             <Button 
                               variant={activePreset === 'custom' ? 'default' : 'outline'}
@@ -1491,78 +2307,104 @@ export default function Dashboard() {
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-6 mb-6 pt-6 border-t border-muted-foreground/10">
-                          <div className="space-y-2">
-                            <Label className="status-label">Resolution</Label>
-                            <Select value={resolution} onValueChange={(val) => { setResolution(val); setActivePreset('custom'); }}>
-                              <SelectTrigger className="rounded-none border-muted bg-muted/50">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="480p">480p (SD)</SelectItem>
-                                <SelectItem value="720p">720p (HD)</SelectItem>
-                                <SelectItem value="1080p">1080p (FHD)</SelectItem>
-                                <SelectItem value="1440p">1440p (QHD)</SelectItem>
-                                <SelectItem value="4k">4K (UHD)</SelectItem>
-                              </SelectContent>
-                            </Select>
+                        {/* Export Settings Section */}
+                        <div className="mb-8 pt-6 border-t border-muted-foreground/10">
+                          <div className="flex items-center gap-2 mb-6">
+                            <Settings className="h-4 w-4 text-primary" />
+                            <h3 className="text-sm font-black uppercase tracking-widest">Advanced Export Settings</h3>
                           </div>
-                          <div className="space-y-2">
-                            <Label className="status-label">Framerate</Label>
-                            <Select value={framerate} onValueChange={(val) => { setFramerate(val); setActivePreset('custom'); }}>
-                              <SelectTrigger className="rounded-none border-muted bg-muted/50">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="24fps">24 FPS (Cinematic)</SelectItem>
-                                <SelectItem value="25fps">25 FPS (PAL)</SelectItem>
-                                <SelectItem value="30fps">30 FPS (Standard)</SelectItem>
-                                <SelectItem value="50fps">50 FPS</SelectItem>
-                                <SelectItem value="60fps">60 FPS (Fluid)</SelectItem>
-                              </SelectContent>
-                            </Select>
+                          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-6 mb-6">
+                            <div className="space-y-2">
+                              <Label className="status-label">Resolution</Label>
+                              <Select value={resolution} onValueChange={(val) => { setResolution(val); setActivePreset('custom'); }}>
+                                <SelectTrigger className="rounded-none border-muted bg-muted/50">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="480p">480p (SD)</SelectItem>
+                                  <SelectItem value="720p">720p (HD)</SelectItem>
+                                  <SelectItem value="1080p">1080p (FHD)</SelectItem>
+                                  <SelectItem value="1440p">1440p (QHD)</SelectItem>
+                                  <SelectItem value="4k">4K (UHD)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="status-label">Framerate</Label>
+                              <Select value={framerate} onValueChange={(val) => { setFramerate(val); setActivePreset('custom'); }}>
+                                <SelectTrigger className="rounded-none border-muted bg-muted/50">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="24fps">24 FPS (Cinematic)</SelectItem>
+                                  <SelectItem value="25fps">25 FPS (PAL)</SelectItem>
+                                  <SelectItem value="30fps">30 FPS (Standard)</SelectItem>
+                                  <SelectItem value="50fps">50 FPS</SelectItem>
+                                  <SelectItem value="60fps">60 FPS (Fluid)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="status-label">Video Codec</Label>
+                              <Select value={codec} onValueChange={(val) => { setCodec(val); setActivePreset('custom'); }}>
+                                <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="h264">H.264 (AVC Compatibility)</SelectItem>
+                                  <SelectItem value="h265">H.265 (HEVC Efficiency)</SelectItem>
+                                  <SelectItem value="av1">AV1 (Next-Gen Effortless)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="status-label">Bitrate</Label>
+                              <Select value={bitrate} onValueChange={(val) => { setBitrate(val); setActivePreset('custom'); }}>
+                                <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="4mbps">4 Mbps (Standard)</SelectItem>
+                                  <SelectItem value="8mbps">8 Mbps (High Quality)</SelectItem>
+                                  <SelectItem value="12mbps">12 Mbps (Super Quality)</SelectItem>
+                                  <SelectItem value="32mbps">32 Mbps (Lossless Style)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="status-label">Audio</Label>
+                              <Select value={audio} onValueChange={(val) => { setAudio(val); setActivePreset('custom'); }}>
+                                <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="aac128">AAC 128kbps (Standard)</SelectItem>
+                                  <SelectItem value="aac192">AAC 192kbps (Studio)</SelectItem>
+                                  <SelectItem value="opus160">Opus 160kbps (Voice)</SelectItem>
+                                  <SelectItem value="flac">FLAC (Lossless Master)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="status-label">Default Transition</Label>
+                              <Select value={defaultTransition} onValueChange={(val: any) => { setDefaultTransition(val); setActivePreset('custom'); }}>
+                                <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="fade">Cross-Fade (Smooth)</SelectItem>
+                                  <SelectItem value="slide">Slide (Dynamic)</SelectItem>
+                                  <SelectItem value="zoom">Zoom (Cinematic)</SelectItem>
+                                  <SelectItem value="none">None (Instant Cut)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
                           </div>
-                          <div className="space-y-2">
-                            <Label className="status-label">Video Codec</Label>
-                            <Select value={codec} onValueChange={(val) => { setCodec(val); setActivePreset('custom'); }}>
-                              <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="h264">H.264 (AVC Compatibility)</SelectItem>
-                                <SelectItem value="h265">H.265 (HEVC Efficiency)</SelectItem>
-                                <SelectItem value="av1">AV1 (Next-Gen Effortless)</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div className="space-y-2">
-                            <Label className="status-label">Bitrate</Label>
-                            <Select value={bitrate} onValueChange={(val) => { setBitrate(val); setActivePreset('custom'); }}>
-                              <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="4mbps">4 Mbps (Standard)</SelectItem>
-                                <SelectItem value="8mbps">8 Mbps (High Quality)</SelectItem>
-                                <SelectItem value="12mbps">12 Mbps (Super Quality)</SelectItem>
-                                <SelectItem value="32mbps">32 Mbps (Lossless Style)</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div className="space-y-2">
-                            <Label className="status-label">Audio</Label>
-                            <Select value={audio} onValueChange={(val) => { setAudio(val); setActivePreset('custom'); }}>
-                              <SelectTrigger className="rounded-none border-muted bg-muted/50 text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="aac128">AAC 128kbps (Standard)</SelectItem>
-                                <SelectItem value="aac192">AAC 192kbps (Studio)</SelectItem>
-                                <SelectItem value="opus160">Opus 160kbps (Voice)</SelectItem>
-                                <SelectItem value="flac">FLAC (Lossless Master)</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 mb-6">
+                           <Download className="h-4 w-4 text-primary" />
+                           <h3 className="text-sm font-black uppercase tracking-widest">Render & Delivery</h3>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1676,6 +2518,7 @@ export default function Dashboard() {
                         audio={audio}
                         language={language}
                         onExport={handleExport}
+                        editingSettings={script?.editingSettings}
                       />
                     </motion.div>
                   )}

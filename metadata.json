@@ -1,6 +1,8 @@
 {
   "name": "TamilAI YouTube Automator",
   "description": "End-to-end YouTube automation SaaS for faceless creators, featuring Tamil-first AI script generation, TTS, and video orchestration.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": [
+    "identity-credentials-get"
+  ],
   "majorCapabilities": []
 }

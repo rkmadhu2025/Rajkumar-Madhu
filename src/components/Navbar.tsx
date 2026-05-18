@@ -1,6 +1,7 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import { auth, googleProvider, signInWithPopup } from '@/src/lib/firebase';
+import { GoogleAuthProvider } from 'firebase/auth';
 import { useAuthState } from 'react-firebase-hooks/auth';
 import { Youtube, LogOut, User as UserIcon, LayoutDashboard } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -14,7 +15,17 @@ export default function Navbar({
 }) {
   const [user] = useAuthState(auth);
 
-  const login = () => signInWithPopup(auth, googleProvider);
+  const login = async () => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        sessionStorage.setItem('youtube_access_token', credential.accessToken);
+      }
+    } catch (error) {
+      console.error('Login failed', error);
+    }
+  };
   const logout = () => auth.signOut();
 
   return (

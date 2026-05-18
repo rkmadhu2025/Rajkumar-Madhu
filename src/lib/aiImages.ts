@@ -9,7 +9,9 @@ export async function generateAIImage(prompt: string, aspectRatio: "1:1" | "16:9
       contents: {
         parts: [
           {
-            text: `High-quality, cinematic visual for: ${prompt}. Style: professional digital art, vibrant lighting.`,
+            text: `High-fidelity, photorealistic cinematic frame for: ${prompt}. 
+            Technical specs: 8k resolution, shot on 35mm lens, f/1.8, cinematic lighting, hyper-realistic textures, volumetric atmosphere, post-processed color grading. 
+            Style: Cinematic Realism.`,
           },
         ],
       },

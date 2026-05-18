@@ -36,25 +36,44 @@ async function fetchStockAsset(query: string): Promise<string | null> {
 /**
  * Generates an AI image via Pollinations.ai (Free/Open-ish API)
  */
-async function generateAIAsset(prompt: string): Promise<string> {
+async function generateAIAsset(prompt: string, aspectRatio: "1:1" | "16:9" | "9:16" = "16:9"): Promise<string> {
   // Pollinations is a free interface for Stable Diffusion models
   const seed = Math.floor(Math.random() * 1000000);
-  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1920&height=1080&seed=${seed}&nologo=true`;
+  let width = 1920;
+  let height = 1080;
+
+  if (aspectRatio === "1:1") {
+    width = 1024;
+    height = 1024;
+  } else if (aspectRatio === "9:16") {
+    width = 1080;
+    height = 1920;
+  }
+
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&seed=${seed}&nologo=true`;
 }
 
-export async function acquireVisualAsset(type: 'stock' | 'ai', query: string, fallbackToAI: boolean = true): Promise<string> {
+export async function acquireVisualAsset(
+  type: 'stock' | 'ai', 
+  query: string, 
+  fallbackToAI: boolean = true,
+  aspectRatio: "1:1" | "16:9" | "9:16" = "16:9"
+): Promise<string> {
   if (type === 'stock') {
     const stockUrl = await fetchStockAsset(query);
     if (stockUrl) return stockUrl;
     
     if (fallbackToAI) {
       console.log(`Stock asset unavailable for "${query}", falling back to AI generation...`);
-      return await generateAIAsset(query);
+      return await generateAIAsset(query, aspectRatio);
     }
     
     // Ultimate fallback if even AI is disabled or fails
-    return `https://picsum.photos/seed/${encodeURIComponent(query)}/1920/1080`;
+    let w = 1920, h = 1080;
+    if (aspectRatio === "1:1") { w = 1024; h = 1024; }
+    else if (aspectRatio === "9:16") { w = 1080; h = 1920; }
+    return `https://picsum.photos/seed/${encodeURIComponent(query)}/${w}/${h}`;
   } else {
-    return await generateAIAsset(query);
+    return await generateAIAsset(query, aspectRatio);
   }
 }

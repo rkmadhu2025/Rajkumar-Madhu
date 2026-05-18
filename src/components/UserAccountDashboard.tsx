@@ -17,7 +17,8 @@ import {
   Zap, 
   ArrowRight,
   Settings,
-  History
+  History,
+  Search
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { auth, db } from '@/src/lib/firebase';
@@ -31,6 +32,8 @@ export default function UserAccountDashboard() {
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [displayName, setDisplayName] = useState(user?.displayName || '');
 
+  const [searchTerm, setSearchTerm] = useState('');
+
   // Fetch Videos
   const videosQuery = query(
     collection(db, 'videos'),
@@ -38,6 +41,11 @@ export default function UserAccountDashboard() {
     orderBy('createdAt', 'desc')
   );
   const [videos, loadingVideos] = useCollectionData(videosQuery);
+
+  const filteredVideos = videos?.filter(video => 
+    video.title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    video.idea?.toLowerCase().includes(searchTerm.toLowerCase())
+  );
 
   // Fetch User Profile (credits/plan)
   const userDocRef = doc(db, 'users', user?.uid || 'anonymous');
@@ -169,12 +177,23 @@ export default function UserAccountDashboard() {
 
         {/* Video History */}
         <div className="lg:col-span-2 space-y-4">
-          <div className="flex items-center justify-between px-1">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between px-1 gap-4">
              <h2 className="text-xl font-black uppercase tracking-tighter flex items-center gap-2">
                <History className="h-5 w-5 text-primary" />
                Video Generation History
              </h2>
-             <span className="status-label">{videos?.length || 0} Total Creations</span>
+             <div className="flex items-center gap-3 w-full sm:w-auto">
+               <div className="relative flex-1 sm:w-64">
+                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                 <Input 
+                   placeholder="Search videos or ideas..." 
+                   className="pl-9 h-9 rounded-none border-muted bg-muted/5 text-[10px] uppercase font-bold"
+                   value={searchTerm}
+                   onChange={(e) => setSearchTerm(e.target.value)}
+                 />
+               </div>
+               <span className="status-label whitespace-nowrap">{filteredVideos?.length || 0} Total</span>
+             </div>
           </div>
 
           <ScrollArea className="h-[600px] w-full pr-4">
@@ -183,14 +202,19 @@ export default function UserAccountDashboard() {
                 Array.from({ length: 3 }).map((_, i) => (
                   <div key={i} className="h-32 w-full bg-muted/20 animate-pulse border border-muted" />
                 ))
-              ) : videos?.length === 0 ? (
+              ) : filteredVideos?.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-20 bg-muted/5 border border-dashed border-muted">
                    <Video className="h-10 w-10 text-muted-foreground mb-4 opacity-20" />
-                   <p className="text-xs font-bold uppercase text-muted-foreground tracking-widest">No generations found</p>
-                   <Button variant="link" className="text-primary text-[10px] uppercase mt-2">Start your first project</Button>
+                   <p className="text-xs font-bold uppercase text-muted-foreground tracking-widest">{searchTerm ? 'No matches found' : 'No generations found'}</p>
+                   {!searchTerm && (
+                     <Button variant="link" className="text-primary text-[10px] uppercase mt-2">Start your first project</Button>
+                   )}
+                   {searchTerm && (
+                     <Button variant="link" className="text-primary text-[10px] uppercase mt-2" onClick={() => setSearchTerm('')}>Clear search</Button>
+                   )}
                 </div>
               ) : (
-                videos?.map((video) => (
+                filteredVideos?.map((video) => (
                   <motion.div
                     key={video.id}
                     initial={{ opacity: 0, x: 20 }}
